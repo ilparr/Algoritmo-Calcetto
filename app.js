@@ -10,8 +10,10 @@ const CODICE_SHA = "bd03e78c4045001b2d850c170e65398b0e47b951bf726e5ba5819f421d32
 const st = { giocatori: {}, partite: [], partiteBase: [], partiteSito: [], partiteTutte: [], baseById: {}, sitoById: {},
              voti: leggi(K_VOTI, null), fiducia: leggi(K_FID, 10),
              corrSito: {}, corr: leggi(K_CORR, {}), corrBozza: {}, sbloccato: leggi(K_SBLOCCO, false),
-             stima: null, scelti: new Set(), vista: "classifica", sel: null, daSito: false };
-const salvatiQui = st.voti !== null;
+             stima: null, scelti: new Set(), aperte: new Set(), vista: "classifica", sel: null, daSito: false };
+// ⭐ «avere voti suoi» significa averne scritto ALMENO UNO: un {} salvato per sbaglio
+// (Salva con la tabella in bianco) non deve valere contro i voti del sito.
+const salvatiQui = st.voti !== null && Object.keys(st.voti).length > 0;
 if (!salvatiQui) st.voti = {};
 
 function leggi(k, def) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch { return def; } }
@@ -40,13 +42,22 @@ async function votiDelSito() {
     const d = await r.json();
     st.votiSito = pulisci(d.voti || d);
     const ts = d.aggiornato || "";
+    st.sitoTs = ts;
     const visto = leggi(K_TS, null);
-    if (ts ? ts === visto : salvatiQui) return;
-    st.voti = pulisci(d.voti || d);
-    if (d.fiducia) st.fiducia = Number(d.fiducia);
-    st.bozza = { ...st.voti }; st.fidBozza = st.fiducia; st.daSito = true;
-    scrivi(K_TS, ts);
-  } catch {}
+    if (ts ? ts !== visto : !salvatiQui) {          // versione nuova (o utente nuovo): vince il sito
+      st.voti = st.votiSito;
+      if (d.fiducia) st.fiducia = Number(d.fiducia);
+      scrivi(K_TS, ts);
+    } else if (!salvatiQui) {                        // stessi voti visti: rimetti il sito (localStorage couldivo)
+      st.voti = st.votiSito;
+      if (d.fiducia) st.fiducia = Number(d.fiducia);
+    } else {
+      return;                                        // ha voti suoi salvati, versione già vista: valgono i suoi
+    }
+    scrivi(K_VOTI, st.voti); scrivi(K_FID, st.fiducia);   // ⭐ senza questo, alla riapertura i voti spariscono
+    st.daSito = true;
+    st.bozza = { ...st.voti }; st.fidBozza = st.fiducia;
+  } catch { st.votiFalliti = true; }
 }
 
 // ⭐ Le CORREZIONI alle partite: il registro vero sta nell'app del gruppo (sola lettura qui);
@@ -201,6 +212,7 @@ function salva() {
   st.daSito = false;
   scrivi(K_VOTI, st.voti);
   scrivi(K_FID, st.fiducia);
+  if (st.sitoTs) scrivi(K_TS, st.sitoTs);   // i tuoi voti nascono sulla versione di sito che hai visto
   ricalcola();
 }
 
@@ -252,12 +264,24 @@ function disegnaPartite() {
     const ch = e.chiari || m.chiari, sc = e.scuri || m.scuri;
     const es = "esito" in e ? normEsito(e.esito) : m.esito;
     const opt = (v, l) => `<option value="${v === null ? "" : v}" ${es === v ? "selected" : ""}>${l}</option>`;
+    const det = [];
+    if (m.localita || m.fasciaOraria) det.push(`<b>${esc(m.localita || "")}</b>${m.fasciaOraria ? " · ore " + esc(m.fasciaOraria) : ""}`);
+    if (m.mvp) det.push(`<b>MVP</b> ⭐ ${esc(nome(m.mvp))}`);
+    [["Motivazione", "motivazione"], ["Soluzione", "soluzione"], ["Note", "note"]]
+      .forEach(([l, k]) => { if (m[k]) det.push(`<div class="nota"><b>${l}:</b> ${esc(m[k])}</div>`); });
+    const ap = st.aperte.has(m.id);
     return `<tr class="${m.correzione ? "corretta" : ""}">
-      <td class="muted">${esc(m.data || "")}${m.correzione ? ' <span class="badge p">corretta</span>' : ""}</td>
+      <td class="muted"><button class="apri" data-id="${esc(m.id)}" title="apri la partita">${ap ? "▾" : "▸"}</button> ${esc(m.data || "")}${m.correzione ? ' <span class="badge p">corretta</span>' : ""}</td>
       <td class="sx"><input class="sq" type="text" data-id="${esc(m.id)}" data-side="chiari" value="${esc(ch.map(nome).join(", "))}"></td>
       <td><select data-id="${esc(m.id)}">${opt(1, "Chiari")}${opt(0, "Pareggio")}${opt(-1, "Scuri")}${opt(null, "—")}</select></td>
-      <td class="sx"><input class="sq" type="text" data-id="${esc(m.id)}" data-side="scuri" value="${esc(sc.map(nome).join(", "))}"></td></tr>`;
+      <td class="sx"><input class="sq" type="text" data-id="${esc(m.id)}" data-side="scuri" value="${esc(sc.map(nome).join(", "))}"></td></tr>
+      ${det.length ? `<tr class="dettaglio ${ap ? "on" : ""}"><td colspan="4">${det.join(" · ")}</td></tr>` : ""}`;
   }).join("");
+  tb.querySelectorAll(".apri").forEach(b => b.onclick = () => {
+    const id = b.dataset.id;
+    if (st.aperte.has(id)) st.aperte.delete(id); else st.aperte.add(id);
+    disegnaPartite();
+  });
   tb.querySelectorAll("select").forEach(s => s.onchange = () => {
     const id = s.dataset.id;
     st.corrBozza[id] = { ...(st.corrBozza[id] || {}), esito: s.value === "" ? null : Number(s.value) };

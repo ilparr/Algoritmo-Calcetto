@@ -78,3 +78,9 @@ button:disabled { opacity: .4; cursor: default; }
 .tab select { padding: 4px 6px; }
 tr.corretta td { background: var(--card2); }
 @media (max-width: 700px) { .tab input.sq { width: 130px; font-size: 12px; } }
+
+/* Partite: riga dettaglio apribile */
+tr.dettaglio { display: none; }
+tr.dettaglio.on { display: table-row; }
+tr.dettaglio td { text-align: left; font-size: 13px; padding: 8px 10px 12px; }
+button.apri { background: none; border: none; color: var(--accento); cursor: pointer; font-size: 13px; padding: 2px 4px; }
