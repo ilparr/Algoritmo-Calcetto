@@ -38,6 +38,7 @@ async function votiDelSito() {
     const r = await fetch("voti.json", { cache: "no-store" });
     if (!r.ok) return;
     const d = await r.json();
+    st.votiSito = pulisci(d.voti || d);
     const ts = d.aggiornato || "";
     const visto = leggi(K_TS, null);
     if (ts ? ts === visto : salvatiQui) return;
@@ -144,8 +145,10 @@ function statoVoti(msg) {
   const el = $("#stato-voti");
   if (msg) { el.innerHTML = msg; return; }
   const n = Object.keys(pulisci(st.voti)).length;
+  const divSito = !st.daSito && st.votiSito && canon(st.voti) !== canon(st.votiSito);
   el.innerHTML = uguali()
-    ? `<span class="salvato">✓ Salvato</span> · ${n} giocatori con un voto${st.daSito ? " (voti del sito)" : ""}`
+    ? `<span class="salvato">✓ Salvato</span> · ${n} giocatori con un voto${st.daSito ? " (voti del sito)" : ""}` +
+      (divSito ? ` · <span class="modificato">gli altri vedono i voti del sito: «Esporta» e pubblica voti.json</span>` : "")
     : `<span class="modificato">● Modifiche non salvate</span>`;
   $("#salva").disabled = $("#annulla").disabled = uguali();
 }
@@ -231,11 +234,13 @@ function statoCorr(msg) {
   const el = $("#stato-corr");
   if (msg) { el.innerHTML = msg; return; }
   const n = Object.keys(st.corr).length;
+  const np = Object.keys(st.corr).filter(id => canon(st.corr[id]) !== canon(st.corrSito[id] || {})).length;
   const sporco = canon(bozzaPulita()) !== canon(st.corr);
   el.innerHTML = sporco
     ? `<span class="modificato">● Modifiche non salvate</span>`
     : `<span class="salvato">✓ Salvato</span> · ${n} partite corrette da te` +
-      (Object.keys(st.corrSito).length ? `, ${Object.keys(st.corrSito).length} dal sito` : "");
+      (Object.keys(st.corrSito).length ? `, ${Object.keys(st.corrSito).length} dal sito` : "") +
+      (np ? ` · <span class="modificato">${np} non ancora sul sito: «Esporta correzioni.json» e pubblicalo</span>` : "");
   $("#corr-salva").disabled = !sporco;
 }
 
