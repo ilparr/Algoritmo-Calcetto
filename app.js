@@ -1,29 +1,22 @@
-// Forza Calcetti — legge le partite dall'app del gruppo (SOLA LETTURA), tiene i voti nel browser.
+// Forza Calcetti — legge le partite dall'app del gruppo (SOLA LETTURA). Voti iniziali, fiducia e
+// correzioni stanno nel REGISTRO CONDIVISO (/api/registro): li vedono tutti, li cambia il gestore.
 const DB_URL = "https://calcetti-1ebd7-default-rtdb.europe-west1.firebasedatabase.app/.json";
-const K_VOTI = "forzacalcetti.voti", K_FID = "forzacalcetti.fiducia";
+const API = "/api/registro";
 
 const VOTO_MIN = 40, VOTO_MAX = 99;
-const K_TS = "forzacalcetti.votsito", K_CORR = "forzacalcetti.correzioni", K_SBLOCCO = "forzacalcetti.sbloccato";
-// solo il gestore modifica il registro: la pagina è statica e non sa da dove ti colleghi,
-// quindi la porta è un codice (qui c'è solo l'hash SHA-256, mai il codice in chiaro)
-const CODICE_SHA = "bd03e78c4045001b2d850c170e65398b0e47b951bf726e5ba5819f421d32d6ec";
-const st = { giocatori: {}, partite: [], partiteBase: [], partiteSito: [], partiteTutte: [], baseById: {}, sitoById: {},
-             voti: leggi(K_VOTI, null), fiducia: leggi(K_FID, 10),
-             corrSito: {}, corr: leggi(K_CORR, {}), corrBozza: {}, sbloccato: leggi(K_SBLOCCO, false),
-             stima: null, scelti: new Set(), aperte: new Set(), vista: "classifica", sel: null, daSito: false };
-// ⭐ «avere voti suoi» significa averne scritto ALMENO UNO: un {} salvato per sbaglio
-// (Salva con la tabella in bianco) non deve valere contro i voti del sito.
-const salvatiQui = st.voti !== null && Object.keys(st.voti).length > 0;
-if (!salvatiQui) st.voti = {};
+// solo il gestore modifica il registro: la porta è un codice, verificato DAL SERVER a ogni
+// salvataggio; qui resta solo sul telefono del gestore, per non doverlo riscrivere ogni volta
+const K_CODICE = "forzacalcetti.codice";
+// ⭐ voti e correzioni NON si leggono più dal browser: chi aveva salvato i suoi li ignora
+// (erano il motivo per cui ognuno vedeva una classifica diversa)
+const st = { giocatori: {}, partite: [], partiteBase: [], partiteTutte: [], baseById: {},
+             voti: {}, fiducia: 10, corrSito: {}, corrBozza: {}, sbloccato: false, aggiornato: null,
+             registroOk: false, salvando: false,
+             stima: null, scelti: new Set(), aperte: new Set(), vista: "classifica", sel: null };
 
 function leggi(k, def) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch { return def; } }
-function scrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
-// voti e fiducia salvati con la vecchia scala (1000 = medio, ±100): si convertono una volta
-if (Object.values(st.voti).some(v => v > 200)) {
-  for (const k in st.voti) st.voti[k] = Math.round(OVR_MEDIA + (st.voti[k] - 1000) / 10);
-  scrivi(K_VOTI, st.voti);
-}
-if (st.fiducia > 40) { st.fiducia = Math.round(st.fiducia / 10); scrivi(K_FID, st.fiducia); }
+function scrivi(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+st.sbloccato = !!leggi(K_CODICE, null);
 st.bozza = { ...st.voti };
 st.fidBozza = st.fiducia;
 const $ = s => document.querySelector(s);
@@ -32,43 +25,33 @@ const nome = id => st.giocatori[id]?.nome || id;
 const pct = x => Math.round(100 * x) + "%";
 const segno = (x, dec = 0) => { const v = Math.abs(x).toFixed(dec); return (Number(v) === 0 ? "" : x > 0 ? "+" : "−") + v; };
 
-// ⭐ I voti del SITO: un file voti.json pubblicato insieme alle pagine. Il campo `aggiornato`
-// dice quale versione è: se il sito ne ha una nuova, la nuova vince su tutto (anche sui voti
-// salvati in questo browser), perche' e' il registro condiviso del gruppo.
-async function votiDelSito() {
+// ⭐ Il REGISTRO CONDIVISO: voti, fiducia e correzioni alle partite, uguali per tutti.
+async function leggiRegistro() {
   try {
-    const r = await fetch("voti.json", { cache: "no-store" });
-    if (!r.ok) return;
-    const d = await r.json();
-    st.votiSito = pulisci(d.voti || d);
-    const ts = d.aggiornato || "";
-    st.sitoTs = ts;
-    const visto = leggi(K_TS, null);
-    if (ts ? ts !== visto : !salvatiQui) {          // versione nuova (o utente nuovo): vince il sito
-      st.voti = st.votiSito;
-      if (d.fiducia) st.fiducia = Number(d.fiducia);
-      scrivi(K_TS, ts);
-    } else if (!salvatiQui) {                        // stessi voti visti: rimetti il sito (localStorage couldivo)
-      st.voti = st.votiSito;
-      if (d.fiducia) st.fiducia = Number(d.fiducia);
-    } else {
-      return;                                        // ha voti suoi salvati, versione già vista: valgono i suoi
-    }
-    scrivi(K_VOTI, st.voti); scrivi(K_FID, st.fiducia);   // ⭐ senza questo, alla riapertura i voti spariscono
-    st.daSito = true;
-    st.bozza = { ...st.voti }; st.fidBozza = st.fiducia;
-  } catch { st.votiFalliti = true; }
+    const r = await fetch(API, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    applicaRegistro(await r.json());
+    st.registroOk = true;
+  } catch { st.registroOk = false; }
 }
-
-// ⭐ Le CORREZIONI alle partite: il registro vero sta nell'app del gruppo (sola lettura qui);
-// una partita segnata male si corregge nella scheda «Partite». Le correzioni del sito
-// (correzioni.json) valgono per tutti, le proprie salvate in questo browser prevalgono.
-async function correzioniDelSito() {
-  try {
-    const r = await fetch("correzioni.json", { cache: "no-store" });
-    if (!r.ok) return;
-    st.corrSito = (await r.json()).partite || {};
-  } catch {}
+function applicaRegistro(d) {
+  st.voti = pulisci(d.voti || {});
+  st.fiducia = Number(d.fiducia) || 10;
+  st.corrSito = d.correzioni || {};
+  st.aggiornato = d.aggiornato || null;
+  st.bozza = { ...st.voti }; st.fidBozza = st.fiducia;
+}
+// Scrive sul registro (solo una parte: { voti, fiducia } oppure { correzioni }). Il codice lo
+// controlla il server; se è sbagliato si dimentica e la modifica si richiude.
+async function scriviRegistro(parte) {
+  const codice = leggi(K_CODICE, null);
+  if (!codice) throw new Error("serve il codice del gestore: «Sblocca modifica»");
+  const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
+                               body: JSON.stringify({ codice, ...parte }) });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { scrivi(K_CODICE, null); st.sbloccato = false; throw new Error("codice sbagliato"); }
+  if (!r.ok) throw new Error(d.errore || "HTTP " + r.status);
+  applicaRegistro(d);
 }
 
 // un esito che non è -1/0/1 (es. "sospesa") non è un risultato: resta «non deciso»
@@ -86,16 +69,14 @@ function applicaCorrezioni(lista, corr) {
 }
 
 function costruisciPartite() {
-  const clone = () => st.partiteBase.map(m => ({ ...m, esito: normEsito(m.esito), chiari: [...m.chiari], scuri: [...m.scuri] }));
-  st.partiteSito = clone(); applicaCorrezioni(st.partiteSito, st.corrSito);
-  st.partiteTutte = clone(); applicaCorrezioni(st.partiteTutte, { ...st.corrSito, ...st.corr });
+  st.partiteTutte = st.partiteBase.map(m => ({ ...m, esito: normEsito(m.esito), chiari: [...m.chiari], scuri: [...m.scuri] }));
+  applicaCorrezioni(st.partiteTutte, st.corrSito);
   st.partite = st.partiteTutte.filter(m => m.esito !== null);   // il modello vede solo le partite finite
   st.baseById = Object.fromEntries(st.partiteBase.map(m => [m.id, m]));
-  st.sitoById = Object.fromEntries(st.partiteSito.map(m => [m.id, m]));
 }
 
 async function carica() {
-  await Promise.all([votiDelSito(), correzioniDelSito()]);
+  await leggiRegistro();
   $("#stato").textContent = "Carico le partite…";
   $("#stato").classList.remove("err");
   try {
@@ -156,12 +137,14 @@ function statoVoti(msg) {
   const el = $("#stato-voti");
   if (msg) { el.innerHTML = msg; return; }
   const n = Object.keys(pulisci(st.voti)).length;
-  const divSito = !st.daSito && st.votiSito && canon(st.voti) !== canon(st.votiSito);
-  el.innerHTML = uguali()
-    ? `<span class="salvato">✓ Salvato</span> · ${n} giocatori con un voto${st.daSito ? " (voti del sito)" : ""}` +
-      (divSito ? ` · <span class="modificato">gli altri vedono i voti del sito: «Esporta» e pubblica voti.json</span>` : "")
+  const quando = st.aggiornato ? ` · aggiornati il ${new Date(st.aggiornato).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })}` : "";
+  if (!st.registroOk) el.innerHTML = `<span class="giu">Non riesco a leggere i voti condivisi: tutti partono da 75.</span>`;
+  else if (!st.sbloccato) el.innerHTML = `${n} giocatori con un voto${quando} · uguali per tutti. Li cambia il gestore: «Sblocca modifica».`;
+  else el.innerHTML = st.salvando ? `Salvo…`
+    : uguali() ? `<span class="salvato">✓ Salvato per tutti</span> · ${n} giocatori con un voto${quando}`
     : `<span class="modificato">● Modifiche non salvate</span>`;
-  $("#salva").disabled = $("#annulla").disabled = uguali();
+  const ro = !st.sbloccato || !st.registroOk;
+  $("#salva").disabled = $("#annulla").disabled = ro || st.salvando || uguali();
 }
 
 function spiegaFiducia() {
@@ -202,24 +185,33 @@ function disegnaVoti() {
   $("#fiducia").value = st.fidBozza;
   $("#fiducia-val").textContent = "±" + st.fidBozza;
   spiegaFiducia();
+  const ro = !st.sbloccato || !st.registroOk;
+  tb.querySelectorAll("input").forEach(inp => { inp.disabled = ro; });
+  ["#fiducia", "#azzera", "#importa"].forEach(s => { $(s).disabled = ro; });
+  $("#importa").closest("label").classList.toggle("disabilitato", ro);
+  document.querySelectorAll(".sblocca").forEach(b => { b.textContent = st.sbloccato ? "Blocca modifica" : "Sblocca modifica"; });
   statoVoti();
 }
 
-function salva() {
-  st.voti = pulisci(st.bozza);
-  st.fiducia = st.fidBozza;
-  st.bozza = { ...st.voti };
-  st.daSito = false;
-  scrivi(K_VOTI, st.voti);
-  scrivi(K_FID, st.fiducia);
-  if (st.sitoTs) scrivi(K_TS, st.sitoTs);   // i tuoi voti nascono sulla versione di sito che hai visto
-  ricalcola();
+async function salva() {
+  if (st.salvando || uguali()) return;
+  st.salvando = true; statoVoti();
+  try {
+    await scriviRegistro({ voti: pulisci(st.bozza), fiducia: st.fidBozza });
+    st.salvando = false;
+    costruisciPartite();   // il registro riletto porta anche le correzioni più recenti
+    aggiornaStato();
+    ricalcola();
+  } catch (e) {
+    st.salvando = false;
+    disegnaVoti();
+    statoVoti(`<span class="giu">Non salvato: ${esc(e.message)}</span>`);
+  }
 }
 
 // ---------- PARTITE (correzioni al registro) ----------
 // Il registro vero sta nell'app del gruppo; qui si corregge una partita segnata male.
-// La bozza vale dopo «Salva correzioni»; «Esporta correzioni.json» produce il file da
-// pubblicare sul sito per farlo vedere a tutti.
+// La bozza vale dopo «Salva correzioni», che la scrive nel registro condiviso: la vedono tutti.
 function diffCorr(c, m) {
   if (!m) return {};
   const o = {};
@@ -230,13 +222,16 @@ function diffCorr(c, m) {
   return o;
 }
 const canon = o => JSON.stringify(Object.fromEntries(Object.keys(o).sort().map(k => [k, o[k]])));
-function bozzaPulita() {          // che st.corr risulterebbe se salvassi adesso
+const canonCorr = c => canon(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, canon(v)])));
+function bozzaPulita() {          // le correzioni del registro se salvassi adesso
   const out = {};
-  st.partiteTutte.forEach(m => {  // m = com'è ora (sito + correzioni tue)
+  // correzioni di partite che l'app del gruppo non ha più: restano come sono
+  Object.keys(st.corrSito).forEach(id => { if (!st.baseById[id]) out[id] = st.corrSito[id]; });
+  st.partiteTutte.forEach(m => {  // m = com'è ora (originale + correzioni del registro)
     const d = st.corrBozza[m.id] || {};
     const o = diffCorr({ esito: "esito" in d ? d.esito : m.esito,
                          chiari: d.chiari || m.chiari,
-                         scuri: d.scuri || m.scuri }, st.sitoById[m.id]);
+                         scuri: d.scuri || m.scuri }, st.baseById[m.id]);
     if (Object.keys(o).length) out[m.id] = o;
   });
   return out;
@@ -245,22 +240,19 @@ function bozzaPulita() {          // che st.corr risulterebbe se salvassi adesso
 function statoCorr(msg) {
   const el = $("#stato-corr");
   if (msg) { el.innerHTML = msg; return; }
-  const n = Object.keys(st.corr).length;
-  const np = Object.keys(st.corr).filter(id => canon(st.corr[id]) !== canon(st.corrSito[id] || {})).length;
-  const sporco = canon(bozzaPulita()) !== canon(st.corr);
-  el.innerHTML = sporco
-    ? `<span class="modificato">● Modifiche non salvate</span>`
-    : `<span class="salvato">✓ Salvato</span> · ${n} partite corrette da te` +
-      (Object.keys(st.corrSito).length ? `, ${Object.keys(st.corrSito).length} dal sito` : "") +
-      (np ? ` · <span class="modificato">${np} non ancora sul sito: «Esporta correzioni.json» e pubblicalo</span>` : "");
-  $("#corr-salva").disabled = !sporco;
+  const n = Object.keys(st.corrSito).length;
+  const sporco = canonCorr(bozzaPulita()) !== canonCorr(st.corrSito);
+  el.innerHTML = st.salvando ? `Salvo…`
+    : sporco ? `<span class="modificato">● Modifiche non salvate</span>`
+    : `<span class="salvato">✓ Salvato per tutti</span> · ${n} partite corrette`;
+  $("#corr-salva").disabled = !sporco || st.salvando;
 }
 
 function disegnaPartite() {
   const tb = $("#tab-partite tbody");
   if (!st.partiteTutte.length) { tb.innerHTML = ""; return; }
   tb.innerHTML = st.partiteTutte.map(m => {
-    const e = { ...(st.corrSito[m.id] || {}), ...(st.corr[m.id] || {}), ...(st.corrBozza[m.id] || {}) };
+    const e = { ...(st.corrSito[m.id] || {}), ...(st.corrBozza[m.id] || {}) };
     const ch = e.chiari || m.chiari, sc = e.scuri || m.scuri;
     const es = "esito" in e ? normEsito(e.esito) : m.esito;
     const opt = (v, l) => `<option value="${v === null ? "" : v}" ${es === v ? "selected" : ""}>${l}</option>`;
@@ -302,23 +294,31 @@ function disegnaPartite() {
     st.corrBozza[id] = { ...(st.corrBozza[id] || {}), [side]: [...new Set(ids)] };
     statoCorr();
   });
-  const ro = !st.sbloccato;
+  const ro = !st.sbloccato || !st.registroOk;
   tb.querySelectorAll("input, select").forEach(el => { el.disabled = ro; });
   $("#corr-salva").disabled = ro;
   $("#corr-ripristina").disabled = ro;
-  $("#corr-esporta").disabled = ro || !Object.keys({ ...st.corrSito, ...st.corr }).length;
-  $("#corr-sblocca").textContent = st.sbloccato ? "Blocca modifica" : "Sblocca modifica";
-  if (ro) statoCorr(`<span class="nota">Solo il gestore può modificare: «Sblocca modifica» chiede il codice. Per ora leggi.</span>`);
+  $("#corr-esporta").disabled = !Object.keys(st.corrSito).length;
+  document.querySelectorAll(".sblocca").forEach(b => { b.textContent = st.sbloccato ? "Blocca modifica" : "Sblocca modifica"; });
+  if (ro) statoCorr(`<span class="nota">${Object.keys(st.corrSito).length} partite corrette, uguali per tutti. Le cambia il gestore: «Sblocca modifica».</span>`);
   else statoCorr();
 }
 
-function salvaCorr() {
-  st.corr = bozzaPulita();
-  st.corrBozza = {};
-  scrivi(K_CORR, st.corr);
-  costruisciPartite();
-  aggiornaStato();
-  ricalcola();
+async function salvaCorr() {
+  if (st.salvando) return;
+  st.salvando = true; statoCorr();
+  try {
+    await scriviRegistro({ correzioni: bozzaPulita() });
+    st.salvando = false;
+    st.corrBozza = {};
+    costruisciPartite();
+    aggiornaStato();
+    ricalcola();
+  } catch (e) {
+    st.salvando = false;
+    disegnaPartite();
+    statoCorr(`<span class="giu">Non salvato: ${esc(e.message)}</span>`);
+  }
 }
 
 // ---------- CLASSIFICA (sola lettura) ----------
@@ -456,27 +456,32 @@ $("#corr-salva").onclick = salvaCorr;
 $("#corr-ripristina").onclick = () => { st.corrBozza = {}; disegnaPartite(); };
 $("#corr-esporta").onclick = () => {
   const blob = new Blob([JSON.stringify({ aggiornato: new Date().toISOString(),
-    partite: { ...st.corrSito, ...st.corr } }, null, 2)], { type: "application/json" });
+    partite: st.corrSito }, null, 2)], { type: "application/json" });
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "correzioni.json" });
   a.click(); URL.revokeObjectURL(a.href);
 };
-async function sha256hex(s) {
-  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
-}
-$("#corr-sblocca").onclick = async () => {
-  if (st.sbloccato) { st.sbloccato = false; scrivi(K_SBLOCCO, false); st.corrBozza = {}; disegnaPartite(); return; }
-  if (!window.isSecureContext || !crypto.subtle) { statoCorr(`<span class="giu">Serve https per verificare il codice.</span>`); return; }
+// «Sblocca modifica» (in Voti iniziali e in Partite): il codice lo verifica il server
+async function sblocca() {
+  const dove = st.vista === "partite" ? statoCorr : statoVoti;
+  if (st.sbloccato) {
+    st.sbloccato = false; scrivi(K_CODICE, null);
+    st.corrBozza = {}; st.bozza = { ...st.voti }; st.fidBozza = st.fiducia;
+    disegnaVoti(); disegnaPartite(); return;
+  }
   const p = prompt("Codice del gestore:");
   if (p === null) return;
-  if (await sha256hex(p) !== CODICE_SHA) {
-    statoCorr(`<span class="giu">Codice sbagliato.</span>`);
-    setTimeout(statoCorr, 2500);
-    return;
-  }
+  try {
+    const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" },
+                                 body: JSON.stringify({ codice: p, verifica: true }) });
+    if (r.status === 401) { dove(`<span class="giu">Codice sbagliato.</span>`); setTimeout(() => dove(), 2500); return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+  } catch (e) { dove(`<span class="giu">Non riesco a verificare il codice (${esc(e.message)}).</span>`); return; }
   st.sbloccato = true;
-  scrivi(K_SBLOCCO, true);
-  disegnaPartite();
-};
+  scrivi(K_CODICE, p);
+  disegnaVoti(); disegnaPartite();
+}
+document.querySelectorAll(".sblocca").forEach(b => b.onclick = sblocca);
+try { ["forzacalcetti.voti", "forzacalcetti.fiducia", "forzacalcetti.votsito", "forzacalcetti.correzioni",
+       "forzacalcetti.sbloccato"].forEach(k => localStorage.removeItem(k)); } catch {}   // resti della versione nel browser
 
 carica();

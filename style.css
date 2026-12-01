@@ -84,3 +84,4 @@ tr.dettaglio { display: none; }
 tr.dettaglio.on { display: table-row; }
 tr.dettaglio td { text-align: left; font-size: 13px; padding: 8px 10px 12px; }
 button.apri { background: none; border: none; color: var(--accento); cursor: pointer; font-size: 13px; padding: 2px 4px; }
+.btn.disabilitato { opacity: .45; pointer-events: none; }

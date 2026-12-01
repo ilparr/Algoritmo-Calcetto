@@ -30,7 +30,8 @@
   <!-- VOTI INIZIALI -->
   <section id="v-voti" class="vista">
     <p class="nota">L'<b>overall di partenza</b> di ogni giocatore, come su FIFA: <b>75 = medio</b>, 10 punti =
-      differenza netta. Chi resta vuoto parte da 75. Le modifiche valgono solo dopo <b>Salva</b>.</p>
+      differenza netta. Chi resta vuoto parte da 75. I voti sono <b>uguali per tutti</b>: li cambia il gestore,
+      e valgono per tutti appena preme <b>Salva</b>.</p>
     <div class="barra">
       <label class="fid">Fiducia nei voti
         <input type="range" id="fiducia" min="3" max="30" step="1" value="10">
@@ -43,6 +44,7 @@
       <div class="azioni">
         <button id="salva">Salva</button>
         <button id="annulla" class="sec">Annulla modifiche</button>
+        <button class="sec sblocca">Sblocca modifica</button>
       </div>
     </div>
     <div class="tab-wrap">
@@ -52,8 +54,7 @@
       </table>
     </div>
     <div class="barra" style="margin-top:12px">
-      <span class="nota">I voti stanno in questo browser. Per portarli altrove, o per farli diventare
-        quelli del sito per tutti, esportali.</span>
+      <span class="nota">«Esporta» scarica una copia dei voti; «Importa» la rimette nella tabella (poi va salvata).</span>
       <div class="azioni">
         <button id="esporta" class="sec">Esporta</button>
         <label class="btn sec">Importa<input type="file" id="importa" accept="application/json" hidden></label>
@@ -105,15 +106,14 @@
   <!-- PARTITE -->
   <section id="v-partite" class="vista">
     <p class="nota">Le partite arrivano dall'app del gruppo. Una partita <b>segnata male</b> si corregge qui:
-      rose e risultato. La correzione vale in questo browser appena <b>Salvi</b>; con <b>Esporta</b> ottieni
-      <code>correzioni.json</code>, da mettere nella cartella del sito perch&eacute; la vedano tutti.</p>
+      rose e risultato. La correzione la fa il gestore e vale <b>per tutti</b> appena preme <b>Salva correzioni</b>.</p>
     <div class="barra">
       <span id="stato-corr" class="nota"></span>
       <div class="azioni">
         <button id="corr-salva">Salva correzioni</button>
         <button id="corr-ripristina" class="sec">Annulla modifiche</button>
-        <button id="corr-esporta" class="sec">Esporta correzioni.json</button>
-        <button id="corr-sblocca" class="sec">Sblocca modifica</button>
+        <button id="corr-esporta" class="sec">Esporta copia</button>
+        <button id="corr-sblocca" class="sec sblocca">Sblocca modifica</button>
       </div>
     </div>
     <div class="tab-wrap">
